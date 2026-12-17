@@ -106,6 +106,37 @@ DUFFEL_API_KEY_LIVE=duffel_test_your_key_here
 ```
 *(A free Duffel Test Mode token `duffel_test_...` works without payment details and returns simulated offers for testing.)*
 
+
+sequenceDiagram
+    participant App as main.py / mcp_flights.py
+    participant Graph as LangGraph (agent_node + ToolNode)
+    participant MCP as flights-mcp.exe (stdio subprocess)
+    participant Duffel as Duffel REST API
+
+    Note over App,MCP: Phase 1 & 2: Startup & Discovery
+    App->>App: Validate .env, strip VIRTUAL_ENV, resolve flights-mcp.exe
+    App->>MCP: Spawn subprocess (stdin/stdout)
+    App->>MCP: JSON-RPC initialize
+    MCP-->>App: Server capabilities + protocol version
+    App->>MCP: notifications/initialized
+    App->>MCP: tools/list
+    MCP-->>App: Schemas (search_flights, get_offer_details, search_multi_city)
+    App->>MCP: Close discovery session (process exits)
+
+    Note over App,Graph: Phase 3: Wrapping & Graph Binding
+    App->>Graph: Wrap with 4,500-char truncation + bind_tools()
+
+    Note over Graph,Duffel: Phase 4: Runtime Tool Execution
+    Graph->>Graph: agent_node decides to call search_flights
+    Graph->>MCP: Spawn subprocess + initialize
+    Graph->>MCP: tools/call (search_flights, args)
+    MCP->>Duffel: POST /air/offer_requests
+    Duffel-->>MCP: Raw flight offers JSON
+    MCP-->>Graph: CallToolResult (stdout JSON-RPC)
+    Graph->>MCP: Close session (process exits)
+    Graph->>Graph: Truncate to <= 4,500 chars -> ToolMessage -> agent_node synthesis
+
+
 ### 3. Run the CLI
 ```bash
 # Interactive mode (pre-warms RAG index once at startup)
