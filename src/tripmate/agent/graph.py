@@ -1,3 +1,4 @@
+import asyncio
 import time
 from typing import Annotated, Any, TypedDict
 
@@ -10,30 +11,33 @@ from langgraph.prebuilt import ToolNode
 from tripmate.agent.prompts import SYSTEM_PROMPT
 from tripmate.config import settings
 from tripmate.logger import get_logger, log_event
+from tripmate.tools.currency import convert_currency
 from tripmate.tools.destination import search_destination_guide
 from tripmate.tools.weather import get_weather_forecast
 
 logger = get_logger("tripmate.agent", settings.log_level)
 
-TOOLS = [search_destination_guide, get_weather_forecast]
+LOCAL_TOOLS = [search_destination_guide, get_weather_forecast, convert_currency]
 
 
 class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
 
 
-def build_agent_graph(llm: Any | None = None):
-    """Build and compile the TripMate LangGraph workflow."""
+def build_agent_graph(llm: Any | None = None, extra_tools: list[Any] | None = None):
+    """Build and compile the TripMate LangGraph workflow (local + optional MCP tools)."""
+    tools = [*LOCAL_TOOLS, *(extra_tools or [])]
     model = llm or ChatGroq(
         model=settings.groq_model,
         api_key=settings.groq_api_key,
         temperature=0,
+        max_retries=6,
     )
-    model_with_tools = model.bind_tools(TOOLS)
+    model_with_tools = model.bind_tools(tools)
 
-    def agent_node(state: AgentState) -> dict[str, list[BaseMessage]]:
+    async def agent_node(state: AgentState) -> dict[str, list[BaseMessage]]:
         messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
-        response = model_with_tools.invoke(messages)
+        response = await model_with_tools.ainvoke(messages)
 
         tool_calls = getattr(response, "tool_calls", []) or []
         log_event(
@@ -51,7 +55,7 @@ def build_agent_graph(llm: Any | None = None):
             return "tools"
         return END
 
-    tool_node = ToolNode(TOOLS)
+    tool_node = ToolNode(tools)
 
     workflow = StateGraph(AgentState)
     workflow.add_node("agent", agent_node)
@@ -65,18 +69,11 @@ def build_agent_graph(llm: Any | None = None):
 
 
 def extract_trace(messages: list[BaseMessage]) -> list[dict[str, Any]]:
-    """Convert LangGraph message history into a clean, readable execution trace."""
     trace: list[dict[str, Any]] = []
     for msg in messages:
         if isinstance(msg, AIMessage) and msg.tool_calls:
             for tc in msg.tool_calls:
-                trace.append(
-                    {
-                        "step": "tool_call",
-                        "tool": tc["name"],
-                        "args": tc["args"],
-                    }
-                )
+                trace.append({"step": "tool_call", "tool": tc["name"], "args": tc["args"]})
         elif isinstance(msg, ToolMessage):
             preview = str(msg.content)
             trace.append(
@@ -89,14 +86,14 @@ def extract_trace(messages: list[BaseMessage]) -> list[dict[str, Any]]:
     return trace
 
 
-def run_tripmate(query: str, graph: Any | None = None) -> dict[str, Any]:
-    """Validate input, run the agent, and return both the final answer and reasoning trace."""
+async def run_tripmate_async(query: str, graph: Any | None = None) -> dict[str, Any]:
+    """Async entrypoint required when MCP tools are bound to the graph."""
     cleaned = (query or "").strip()
     if not cleaned:
         log_event(logger, "input_validation_error", level="WARNING", error="Empty user query")
         return {
             "query": query,
-            "answer": "Please enter a travel question (for example: 'What should I pack for Reykjavik in November?').",
+            "answer": "Please enter a travel question.",
             "tools_called": [],
             "trace": [],
             "latency_ms": 0.0,
@@ -106,9 +103,9 @@ def run_tripmate(query: str, graph: Any | None = None) -> dict[str, Any]:
     compiled = graph or build_agent_graph()
 
     try:
-        result_state = compiled.invoke(
+        result_state = await compiled.ainvoke(
             {"messages": [HumanMessage(content=cleaned)]},
-            config={"recursion_limit": 8},
+            config={"recursion_limit": 15},
         )
         messages = result_state["messages"]
         final_answer = messages[-1].content
@@ -130,7 +127,6 @@ def run_tripmate(query: str, graph: Any | None = None) -> dict[str, Any]:
             "trace": trace,
             "latency_ms": latency_ms,
         }
-
     except Exception as exc:
         log_event(logger, "agent_run_error", level="ERROR", query=cleaned, error=str(exc))
         return {
@@ -140,3 +136,8 @@ def run_tripmate(query: str, graph: Any | None = None) -> dict[str, Any]:
             "trace": [],
             "latency_ms": round((time.perf_counter() - start) * 1000, 2),
         }
+
+
+def run_tripmate(query: str, graph: Any | None = None) -> dict[str, Any]:
+    """Sync wrapper so existing CLI scripts and pytest tests continue to work."""
+    return asyncio.run(run_tripmate_async(query, graph=graph))

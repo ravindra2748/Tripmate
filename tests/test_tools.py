@@ -4,7 +4,7 @@ import pytest
 
 from tripmate.tools.destination import search_destination_guide
 from tripmate.tools.weather import get_weather_forecast
-
+from tripmate.tools.currency import convert_currency
 
 def test_destination_guide_empty_query():
     res = search_destination_guide.invoke({"query": "   "})
@@ -63,3 +63,23 @@ def test_weather_timeout_handling(mock_client_cls):
     res = get_weather_forecast.invoke({"city": "Tokyo", "date_or_month": "January"})
     assert "error" in res
     assert "timed out" in res["error"].lower()
+
+
+
+
+
+def test_currency_conversion_mocked(monkeypatch):
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"date": "2026-12-17", "base": "EUR", "quote": "INR", "rate": 98.76}
+
+    monkeypatch.setattr("tripmate.tools.currency.httpx.get", lambda *args, **kwargs: FakeResponse())
+
+    result = convert_currency.invoke({"amount": 100, "from_currency": "eur", "to_currency": "inr"})
+    assert result["from"] == "EUR"
+    assert result["to"] == "INR"
+    assert result["rate"] == 98.76
+    assert result["converted"] == 9876.0

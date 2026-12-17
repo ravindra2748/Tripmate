@@ -1,11 +1,13 @@
+import asyncio
 import json
 import sys
 from pathlib import Path
 
-# Allow running directly without installing package
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 
-from tripmate.agent.graph import build_agent_graph, run_tripmate
+from tripmate.agent.graph import build_agent_graph, run_tripmate_async
+from tripmate.tools.destination import get_vector_store
+from tripmate.tools.mcp_flights import load_flight_mcp_tools
 
 
 def print_result(result: dict) -> None:
@@ -23,16 +25,17 @@ def print_result(result: dict) -> None:
     print("=" * 70 + "\n")
 
 
-def main() -> None:
-    graph = build_agent_graph()
+async def async_main() -> None:
+    get_vector_store()
+    mcp_tools = await load_flight_mcp_tools()
+    graph = build_agent_graph(extra_tools=mcp_tools)
 
-    # Single-query mode: python main.py "What should I pack for Tokyo in January?"
     if len(sys.argv) > 1:
         query = " ".join(sys.argv[1:])
-        print_result(run_tripmate(query, graph=graph))
+        print_result(await run_tripmate_async(query, graph=graph))
         return
 
-    print("TripMate AI Assistant (type 'exit' to quit)")
+    print(f"TripMate AI Assistant ready ({len(mcp_tools)} MCP flight tools loaded). Type 'exit' to quit.")
     while True:
         try:
             user_input = input("\nYou: ").strip()
@@ -40,8 +43,8 @@ def main() -> None:
             break
         if user_input.lower() in {"exit", "quit", "q"}:
             break
-        print_result(run_tripmate(user_input, graph=graph))
+        print_result(await run_tripmate_async(user_input, graph=graph))
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(async_main())
